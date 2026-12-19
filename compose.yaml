@@ -1,0 +1,71 @@
+# Ambiente completo com imagens de produção: docker compose up -d --build
+# Desenvolvimento com hot reload: make dev
+
+name: delayapp
+
+services:
+  app:
+    build:
+      context: .
+      target: app
+      args: &build-args { VITE_APP_NAME: "${APP_NAME:-DelayApp}" }
+    image: delayapp-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: pgsql
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      LOG_CHANNEL: stderr
+    depends_on:
+      pgsql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build:
+      context: .
+      target: web
+      args: *build-args
+    image: delayapp-web
+    restart: unless-stopped
+    ports: ["${APP_PORT:-8090}:80"]
+    depends_on: [app]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/up"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+
+  pgsql:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/create-test-database.sql:/docker-entrypoint-initdb.d/create-test-database.sql:ro
+    healthcheck:
+      # -h força TCP: durante a inicialização o Postgres só escuta no socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    # volatile-lru: sob pressão de memória, descarta só chaves com validade.
+    command: redis-server --maxmemory 128mb --maxmemory-policy volatile-lru --appendonly yes
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
+  redisdata:
